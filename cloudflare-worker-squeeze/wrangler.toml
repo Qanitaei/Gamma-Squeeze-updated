@@ -2,7 +2,12 @@ name = "gamma-squeeze-data-icy-shadow-db40"
 main = "src/index.js"
 compatibility_date = "2024-06-01"
 
-# KV namespace: gamma-squeeze-data (set id via deploy script / env)
+# R2 bucket: gammasqueeze (primary read path via env.GAMMASQUEEZE)
+[[r2_buckets]]
+binding = "GAMMASQUEEZE"
+bucket_name = "gammasqueeze"
+
+# KV namespace: gamma-squeeze-data (fallback)
 [[kv_namespaces]]
 binding = "KV"
 id = "f949a0301f604312a9c8959f6f2a3918"
@@ -11,3 +16,4 @@ preview_id = "f949a0301f604312a9c8959f6f2a3918"
 [vars]
 WORKER_URL = "https://gamma-squeeze-data-icy-shadow-db40.2s6m8rz8fc.workers.dev"
 NAMESPACE_NAME = "gamma-squeeze-data"
+R2_BUCKET_NAME = "gammasqueeze"
