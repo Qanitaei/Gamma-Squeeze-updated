@@ -21,9 +21,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _run(cmd: list[str]) -> None:
+def _run(cmd: list[str], *, allow_exit_codes: set[int] | None = None) -> int:
+    """Run a subprocess; optionally tolerate non-zero exits (e.g. forecast skips)."""
     print("+", " ".join(cmd), flush=True)
-    subprocess.check_call(cmd, cwd=str(ROOT))
+    code = subprocess.call(cmd, cwd=str(ROOT))
+    allowed = allow_exit_codes or {0}
+    if code not in allowed:
+        raise subprocess.CalledProcessError(code, cmd)
+    if code != 0:
+        print(f"warning: command exited {code} (continuing)", flush=True)
+    return code
 
 
 def main() -> int:
@@ -46,6 +53,7 @@ def main() -> int:
     import os
 
     os.environ["PYTHONPATH"] = env_prefix["PYTHONPATH"]
+    forecast_exit = 0
 
     if not args.skip_pipeline:
         cmd = [
@@ -71,7 +79,8 @@ def main() -> int:
         ]
         if args.limit:
             cmd.extend(["--limit", str(args.limit)])
-        _run(cmd)
+        # Exit 2 = partial symbol failures (e.g. ONC/KDP/ZS no_features); KV upload still ran.
+        forecast_exit = _run(cmd, allow_exit_codes={0, 2})
 
     if not args.skip_kv:
         _run([py, "scripts/upload_gamma_squeeze_data_kv.py"])
@@ -85,7 +94,12 @@ def main() -> int:
     if args.redeploy_worker:
         _run([py, "scripts/deploy_gamma_squeeze_data_worker.py"])
 
-    summary = {"ok": True, "top": args.top, "limit": args.limit or None}
+    summary = {
+        "ok": True,
+        "top": args.top,
+        "limit": args.limit or None,
+        "forecast_exit": forecast_exit,
+    }
     print(json.dumps(summary, indent=2))
     return 0
 
