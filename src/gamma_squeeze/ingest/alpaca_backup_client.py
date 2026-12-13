@@ -129,7 +129,7 @@ def list_symbols(base_url: str | None = None) -> list[str]:
 
 
 def list_matrix_dates_via_keys(symbol: str, base_url: str | None = None) -> list[str]:
-    """List dated matrix keys via Worker /keys (full history)."""
+    """List dated matrix keys via Worker /keys (legacy) when available."""
     base = (base_url or alpaca_backup_worker_url()).rstrip("/")
     sym = symbol.upper()
     prefix = quote(f"{sym}/options_matrix/", safe="")
@@ -151,33 +151,41 @@ def list_matrix_dates_via_keys(symbol: str, base_url: str | None = None) -> list
 
 
 def list_matrix_dates(symbol: str, base_url: str | None = None) -> list[str]:
-    """Prefer Keys listing (full history); fall back to ticker dates / manifest."""
+    """Prefer ticker manifest; fall back to Keys listing / legacy /v1 routes."""
     base = (base_url or alpaca_backup_worker_url()).rstrip("/")
-    via_keys = list_matrix_dates_via_keys(symbol, base_url=base)
-    if via_keys:
-        return via_keys
+    sym = symbol.upper()
+    dates: list[str] = []
 
-    try:
-        dates_payload = _fetch_json(f"{base}/v1/{symbol.upper()}/dates")
-        dates = dates_payload.get("dates") or []
+    for path in (
+        f"/tickers/{sym}/manifest",
+        f"/v1/{sym}/dates",
+        f"/v1/{sym}",
+    ):
+        try:
+            payload = _fetch_json(f"{base}{path}")
+        except Exception:  # noqa: BLE001
+            continue
+        if not isinstance(payload, dict):
+            continue
+        raw = payload.get("dates") or []
+        if isinstance(raw, list):
+            dates.extend(str(d)[:10] for d in raw if d)
+        for snap in payload.get("snapshots") or []:
+            if not isinstance(snap, dict):
+                continue
+            d = snap.get("export_date") or snap.get("date_obtained") or snap.get("as_of_date")
+            if d:
+                dates.append(str(d)[:10])
+        for key in ("latest_date", "as_of_date"):
+            latest = payload.get(key)
+            if latest:
+                dates.append(str(latest)[:10])
         if dates:
-            return sorted({str(d)[:10] for d in dates if d})
-    except Exception:  # noqa: BLE001
-        pass
+            break
 
-    try:
-        manifest = _fetch_json(f"{base}/v1/{symbol.upper()}")
-    except Exception:  # noqa: BLE001
-        return []
-    dates = list(manifest.get("dates") or [])
-    for snap in manifest.get("snapshots") or []:
-        d = snap.get("export_date") or snap.get("date_obtained")
-        if d:
-            dates.append(str(d)[:10])
-    latest = manifest.get("latest_date") or manifest.get("as_of_date")
-    if latest:
-        dates.append(str(latest)[:10])
-    return sorted({str(d)[:10] for d in dates if d})
+    if not dates:
+        dates.extend(list_matrix_dates_via_keys(symbol, base_url=base))
+    return sorted({d for d in dates if d})
 
 
 def fetch_options_matrix(
@@ -191,11 +199,14 @@ def fetch_options_matrix(
     base = (base_url or alpaca_backup_worker_url()).rstrip("/")
     if date:
         urls = [
+            f"{base}/tickers/{sym}/options-matrix/{date}",
             f"{base}/v1/{sym}/as_of/{date}",
             f"{base}/v1/{sym}/options_matrix/{date}",
         ]
     else:
         urls = [
+            f"{base}/tickers/{sym}/options-matrix",
+            f"{base}/tickers/{sym}/options-matrix/latest",
             f"{base}/v1/{sym}/as_of/latest",
             f"{base}/v1/{sym}/options_matrix/latest",
         ]
@@ -220,6 +231,9 @@ def fetch_options_matrix(
         if isinstance(last_err, HTTPError) and last_err.code == 404:
             raise FileNotFoundError(f"Missing options matrix for {sym} date={date or 'latest'}") from last_err
         raise RuntimeError(f"Options KV fetch failed for {sym}: {last_err}") from last_err
+
+    if isinstance(payload, list):
+        payload = {"symbol": sym, "contracts": payload, "as_of_date": date}
 
     if isinstance(payload, dict) and payload.get("success") is False:
         raise FileNotFoundError(payload.get("error") or f"Missing matrix {sym}")
