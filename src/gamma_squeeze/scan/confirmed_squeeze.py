@@ -74,17 +74,46 @@ def load_top_market_cap(
 ) -> list[dict[str, Any]]:
     """Top NASDAQ names by market cap (cached JSON or live Nasdaq screener)."""
     path = _resolve_top100_cache(cache_path)
-    if path.is_file() and not refresh:
-        rows = json.loads(path.read_text())
+
+    def _read_cache(p: Path) -> list[dict[str, Any]] | None:
+        if not p.is_file():
+            return None
+        try:
+            rows = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
         if isinstance(rows, list) and rows:
             return rows[:top]
-    # Force live screener fetch when refreshing (bypass stale cache).
-    if refresh and path.is_file():
-        try:
-            path.unlink()
-        except OSError:
-            pass
-    rows = top_nasdaq_by_market_cap(None, top, cache_path=path)
+        return None
+
+    if path.is_file() and not refresh:
+        cached = _read_cache(path)
+        if cached:
+            return cached
+
+    # Prefer a live screener refresh; keep a backup copy so timeouts can fall back.
+    backup: list[dict[str, Any]] | None = _read_cache(path) if path.is_file() else None
+    if backup is None:
+        for candidate in (
+            resolve_matrix_root() / "top100_nasdaq_by_market_cap.json",
+            DEFAULT_TOP100_CACHE,
+        ):
+            backup = _read_cache(candidate)
+            if backup:
+                break
+
+    try:
+        rows = top_nasdaq_by_market_cap(
+            None,
+            top,
+            cache_path=path,
+            force_refresh=bool(refresh),
+        )
+    except Exception as exc:  # noqa: BLE001 — network/screener outages
+        if backup:
+            return backup[:top]
+        raise RuntimeError(f"NASDAQ universe refresh failed and no cache available: {exc}") from exc
+
     # Mirror onto PortableSSD matrix root when available.
     ssd_cache = resolve_matrix_root() / "top100_nasdaq_by_market_cap.json"
     if ssd_cache != path:

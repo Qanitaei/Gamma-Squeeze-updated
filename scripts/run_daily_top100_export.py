@@ -44,6 +44,11 @@ def main() -> int:
     p.add_argument("--skip-r2", action="store_true")
     p.add_argument("--skip-cleanup", action="store_true")
     p.add_argument("--redeploy-worker", action="store_true")
+    p.add_argument(
+        "--no-refresh-universe",
+        action="store_true",
+        help="Reuse cached top-N market-cap universe (skip Nasdaq screener)",
+    )
     args = p.parse_args()
 
     py = sys.executable
@@ -66,6 +71,8 @@ def main() -> int:
         ]
         if args.limit:
             cmd.extend(["--limit", str(args.limit)])
+        if args.no_refresh_universe:
+            cmd.append("--no-refresh-universe")
         _run(cmd)
 
     if not args.skip_forecasts:
