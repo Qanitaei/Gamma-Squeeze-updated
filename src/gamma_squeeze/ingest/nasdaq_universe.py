@@ -33,24 +33,30 @@ def _ssl_context() -> ssl.SSLContext:
         return ssl.create_default_context()
 
 
-def fetch_nasdaq_tickers(*, attempts: int = 3, timeout_s: float = 60.0) -> list[dict[str, str | float]]:
-    """Download the Nasdaq screener table with retries (cloud egress can time out)."""
+def fetch_nasdaq_tickers(*, attempts: int = 2, timeout_s: float = 20.0) -> list[dict[str, str | float]]:
+    """Download the Nasdaq screener table with retries (cloud egress can hang/time out)."""
+    import socket
     import time
 
     last_exc: Exception | None = None
     payload: dict[str, Any] | None = None
+    # urllib timeout alone can stall on half-open TLS; bound the whole attempt.
+    prior_timeout = socket.getdefaulttimeout()
     for attempt in range(max(1, attempts)):
         req = urllib.request.Request(NASDAQ_SCREENER_URL, headers=NASDAQ_HEADERS)
         try:
+            socket.setdefaulttimeout(timeout_s)
             with urllib.request.urlopen(req, timeout=timeout_s, context=_ssl_context()) as resp:
                 payload = json.loads(resp.read().decode("utf-8"))
             break
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
+        except (urllib.error.URLError, TimeoutError, socket.timeout, json.JSONDecodeError, OSError) as exc:
             last_exc = exc
             if attempt + 1 < attempts:
                 time.sleep(1.5 * (attempt + 1))
                 continue
             raise RuntimeError(f"Failed to download NASDAQ ticker list: {exc}") from exc
+        finally:
+            socket.setdefaulttimeout(prior_timeout)
     if payload is None:
         raise RuntimeError(f"Failed to download NASDAQ ticker list: {last_exc}")
 
