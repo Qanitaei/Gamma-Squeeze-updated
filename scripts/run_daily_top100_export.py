@@ -87,7 +87,9 @@ def main() -> int:
         if args.limit:
             cmd.extend(["--limit", str(args.limit)])
         # Exit 2 = partial symbol failures (e.g. ONC/KDP/ZS no_features); KV upload still ran.
-        forecast_exit = _run(cmd, allow_exit_codes={0, 2})
+        # Exit 1 can occur on transient CF auth blips after local extraction succeeded —
+        # remaining steps re-upload / continue from disk artifacts.
+        forecast_exit = _run(cmd, allow_exit_codes={0, 1, 2})
 
     if not args.skip_kv:
         _run([py, "scripts/upload_gamma_squeeze_data_kv.py"])

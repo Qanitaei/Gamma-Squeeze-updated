@@ -125,7 +125,8 @@ def upload_extraction_batch(
 
     uploaded_keys: list[str] = []
     symbols_ok: list[str] = []
-    for path in files:
+    symbols_fail: list[dict[str, str]] = []
+    for i, path in enumerate(files):
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -138,7 +139,25 @@ def upload_extraction_batch(
             from gamma_squeeze.serve.export_forecasts import stamp_to_iso
 
             payload["extracted_at"] = stamp_to_iso(stamp)
-        written = upload_payload(account_id, token, ns_id, payload)
+        # Refresh credentials periodically / after auth blips during large batches.
+        if i > 0 and i % 25 == 0:
+            account_id, token = _credentials()
+        try:
+            written = upload_payload(account_id, token, ns_id, payload)
+        except RuntimeError as exc:
+            msg = str(exc)
+            if "401" in msg or "Authentication" in msg:
+                account_id, token = _credentials()
+                try:
+                    written = upload_payload(account_id, token, ns_id, payload)
+                except RuntimeError as retry_exc:
+                    symbols_fail.append({"symbol": str(payload.get("symbol")), "error": str(retry_exc)})
+                    print(f"fail {payload.get('symbol')}: {retry_exc}")
+                    continue
+            else:
+                symbols_fail.append({"symbol": str(payload.get("symbol")), "error": msg})
+                print(f"fail {payload.get('symbol')}: {exc}")
+                continue
         uploaded_keys.extend(written)
         symbols_ok.append(str(payload["symbol"]).upper())
         print(f"uploaded {payload['symbol']} keys={len(written)}")
@@ -210,6 +229,8 @@ def upload_extraction_batch(
         "namespace_id": ns_id,
         "extraction_date": extraction_date,
         "n_symbols": len(symbols_ok),
+        "n_fail": len(symbols_fail),
+        "failures": symbols_fail[:20],
         "n_keys": len(uploaded_keys),
         "forecast_key_format": "{TICKER}/forecast/{YYYY-MM-DD}",
         "retention": "historical",

@@ -81,28 +81,44 @@ def r2_put(
         f"https://api.cloudflare.com/client/v4/accounts/{account_id}"
         f"/r2/buckets/{bucket}/objects/{enc}"
     )
-    req = urllib.request.Request(
-        url,
-        data=body,
-        method="PUT",
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": content_type,
-        },
-    )
-    for attempt in range(4):
+    for attempt in range(6):
+        req = urllib.request.Request(
+            url,
+            data=body,
+            method="PUT",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": content_type,
+            },
+        )
         try:
             with urllib.request.urlopen(req, timeout=120, context=_SSL_CTX) as resp:
                 resp.read()
             return
         except urllib.error.HTTPError as exc:
-            if exc.code in (429, 500, 502, 503) and attempt < 3:
-                time.sleep(1.5 * (attempt + 1))
+            if exc.code in (401, 429, 500, 502, 503) and attempt < 5:
+                try:
+                    exc.read()
+                except Exception:  # noqa: BLE001
+                    pass
+                if exc.code == 401:
+                    try:
+                        account_id, token = cloudflare_credentials()
+                        enc = "/".join(
+                            urllib.parse.quote(part, safe="") for part in key.split("/")
+                        )
+                        url = (
+                            f"https://api.cloudflare.com/client/v4/accounts/{account_id}"
+                            f"/r2/buckets/{bucket}/objects/{enc}"
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
+                time.sleep(min(2.0 * (attempt + 1), 12.0))
                 continue
             raise RuntimeError(f"R2 PUT {key} -> {exc.code}: {exc.read()[:400]}") from exc
         except urllib.error.URLError:
-            if attempt < 3:
-                time.sleep(1.5 * (attempt + 1))
+            if attempt < 5:
+                time.sleep(min(2.0 * (attempt + 1), 12.0))
                 continue
             raise
 

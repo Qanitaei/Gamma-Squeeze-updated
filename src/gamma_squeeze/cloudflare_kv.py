@@ -194,16 +194,18 @@ def kv_put(
         f"https://api.cloudflare.com/client/v4/accounts/{account_id}"
         f"/storage/kv/namespaces/{namespace_id}/values/{enc}"
     )
-    req = urllib.request.Request(
-        url,
-        data=value.encode("utf-8"),
-        method="PUT",
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "text/plain; charset=utf-8",
-        },
-    )
-    for attempt in range(4):
+    last_http: urllib.error.HTTPError | None = None
+    for attempt in range(6):
+        # Rebuild request each attempt so refreshed Bearer tokens take effect.
+        req = urllib.request.Request(
+            url,
+            data=value.encode("utf-8"),
+            method="PUT",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "text/plain; charset=utf-8",
+            },
+        )
         try:
             with urllib.request.urlopen(req, timeout=120, context=_SSL_CTX) as resp:
                 body = json.loads(resp.read().decode() or "{}")
@@ -211,15 +213,37 @@ def kv_put(
                 raise RuntimeError(body)
             return
         except urllib.error.HTTPError as exc:
-            if exc.code in (429, 500, 502, 503) and attempt < 3:
-                time.sleep(1.5 * (attempt + 1))
+            last_http = exc
+            # 401 can be transient under bursty KV writes; refresh credentials and retry.
+            if exc.code in (401, 429, 500, 502, 503) and attempt < 5:
+                try:
+                    exc.read()
+                except Exception:  # noqa: BLE001
+                    pass
+                if exc.code == 401:
+                    try:
+                        account_id, token = cloudflare_credentials(namespace_id=namespace_id)
+                        url = (
+                            f"https://api.cloudflare.com/client/v4/accounts/{account_id}"
+                            f"/storage/kv/namespaces/{namespace_id}/values/{enc}"
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
+                time.sleep(min(2.0 * (attempt + 1), 12.0))
                 continue
-            raise RuntimeError(f"PUT {key} -> {exc.code}: {exc.read()[:400]}") from exc
+            detail = b""
+            try:
+                detail = exc.read()[:400]
+            except Exception:  # noqa: BLE001
+                pass
+            raise RuntimeError(f"PUT {key} -> {exc.code}: {detail}") from exc
         except urllib.error.URLError:
-            if attempt < 3:
-                time.sleep(1.5 * (attempt + 1))
+            if attempt < 5:
+                time.sleep(min(2.0 * (attempt + 1), 12.0))
                 continue
             raise
+    if last_http is not None:
+        raise RuntimeError(f"PUT {key} -> {last_http.code}") from last_http
 
 
 def kv_get(account_id: str, token: str, namespace_id: str, key: str) -> Any | None:
