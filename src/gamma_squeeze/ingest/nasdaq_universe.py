@@ -33,13 +33,32 @@ def _ssl_context() -> ssl.SSLContext:
         return ssl.create_default_context()
 
 
-def fetch_nasdaq_tickers() -> list[dict[str, str | float]]:
-    req = urllib.request.Request(NASDAQ_SCREENER_URL, headers=NASDAQ_HEADERS)
-    try:
-        with urllib.request.urlopen(req, timeout=120, context=_ssl_context()) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.URLError as exc:
-        raise RuntimeError(f"Failed to download NASDAQ ticker list: {exc}") from exc
+def fetch_nasdaq_tickers(*, attempts: int = 2, timeout_s: float = 20.0) -> list[dict[str, str | float]]:
+    """Download the Nasdaq screener table with retries (cloud egress can hang/time out)."""
+    import socket
+    import time
+
+    last_exc: Exception | None = None
+    payload: dict[str, Any] | None = None
+    # urllib timeout alone can stall on half-open TLS; bound the whole attempt.
+    prior_timeout = socket.getdefaulttimeout()
+    for attempt in range(max(1, attempts)):
+        req = urllib.request.Request(NASDAQ_SCREENER_URL, headers=NASDAQ_HEADERS)
+        try:
+            socket.setdefaulttimeout(timeout_s)
+            with urllib.request.urlopen(req, timeout=timeout_s, context=_ssl_context()) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+            break
+        except (urllib.error.URLError, TimeoutError, socket.timeout, json.JSONDecodeError, OSError) as exc:
+            last_exc = exc
+            if attempt + 1 < attempts:
+                time.sleep(1.5 * (attempt + 1))
+                continue
+            raise RuntimeError(f"Failed to download NASDAQ ticker list: {exc}") from exc
+        finally:
+            socket.setdefaulttimeout(prior_timeout)
+    if payload is None:
+        raise RuntimeError(f"Failed to download NASDAQ ticker list: {last_exc}")
 
     rows = (payload.get("data") or {}).get("rows") or []
     tickers: list[dict[str, str | float]] = []
@@ -73,10 +92,11 @@ def top_nasdaq_by_market_cap(
     *,
     throttle_s: float = 0.55,
     cache_path: Path | None = None,
+    force_refresh: bool = False,
 ) -> list[dict[str, str]]:
     """Return top *n* NASDAQ symbols using Nasdaq screener marketCap (fast)."""
     del client, throttle_s  # retained for call-site compatibility
-    if cache_path and cache_path.exists():
+    if not force_refresh and cache_path and cache_path.exists():
         cached = json.loads(cache_path.read_text(encoding="utf-8"))
         if len(cached) >= n and float(cached[0].get("market_cap") or 0) > 0:
             return cached[:n]
