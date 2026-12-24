@@ -74,17 +74,46 @@ def load_top_market_cap(
 ) -> list[dict[str, Any]]:
     """Top NASDAQ names by market cap (cached JSON or live Nasdaq screener)."""
     path = _resolve_top100_cache(cache_path)
-    if path.is_file() and not refresh:
-        rows = json.loads(path.read_text())
+
+    def _read_cache(p: Path) -> list[dict[str, Any]] | None:
+        if not p.is_file():
+            return None
+        try:
+            rows = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
         if isinstance(rows, list) and rows:
             return rows[:top]
-    # Force live screener fetch when refreshing (bypass stale cache).
-    if refresh and path.is_file():
-        try:
-            path.unlink()
-        except OSError:
-            pass
-    rows = top_nasdaq_by_market_cap(None, top, cache_path=path)
+        return None
+
+    if path.is_file() and not refresh:
+        cached = _read_cache(path)
+        if cached:
+            return cached
+
+    # Prefer a live screener refresh; keep a backup copy so timeouts can fall back.
+    backup: list[dict[str, Any]] | None = _read_cache(path) if path.is_file() else None
+    if backup is None:
+        for candidate in (
+            resolve_matrix_root() / "top100_nasdaq_by_market_cap.json",
+            DEFAULT_TOP100_CACHE,
+        ):
+            backup = _read_cache(candidate)
+            if backup:
+                break
+
+    try:
+        rows = top_nasdaq_by_market_cap(
+            None,
+            top,
+            cache_path=path,
+            force_refresh=bool(refresh),
+        )
+    except Exception as exc:  # noqa: BLE001 — network/screener outages
+        if backup:
+            return backup[:top]
+        raise RuntimeError(f"NASDAQ universe refresh failed and no cache available: {exc}") from exc
+
     # Mirror onto PortableSSD matrix root when available.
     ssd_cache = resolve_matrix_root() / "top100_nasdaq_by_market_cap.json"
     if ssd_cache != path:
@@ -111,6 +140,12 @@ def sync_matrices_to_ssd(
     """
     src = source_root or DEFAULT_ALPACA_MATRIX_STORE
     dest = dest_root or resolve_matrix_root()
+    dest_tickers = dest / "tickers"
+    same_store = False
+    try:
+        same_store = src.resolve() == dest_tickers.resolve()
+    except OSError:
+        same_store = str(src) == str(dest_tickers)
     copied = 0
     missing = 0
     kv_fetched = 0
@@ -118,20 +153,28 @@ def sync_matrices_to_ssd(
     for sym in symbols:
         sdir = src / sym.upper()
         dates = sorted(p.stem for p in sdir.glob("*.json")) if sdir.is_dir() else []
-        out_dir = dest / "tickers" / sym.upper()
-        if dates:
-            use = dates[-1:] if latest_only else dates
+        out_dir = dest_tickers / sym.upper()
+        if dates and not same_store:
+            use = dates[-1:] if latest_only else dates[-5:]
             out_dir.mkdir(parents=True, exist_ok=True)
             for d in use:
-                shutil.copy2(sdir / f"{d}.json", out_dir / f"{d}.json")
+                src_path = sdir / f"{d}.json"
+                dst_path = out_dir / f"{d}.json"
+                if src_path.resolve() == dst_path.resolve():
+                    continue
+                shutil.copy2(src_path, dst_path)
                 copied += 1
-            continue
-        # Already present on dest (e.g. seeded annual history)
+            # Still fill trailing lookback from KV when local history is thin
+            if latest_only or len(dates) >= 5:
+                continue
+        # Already present on dest (e.g. seeded annual history) — still top-up from KV
         existing = list_local_dates(dest, sym)
-        if existing:
+        need = 1 if latest_only else 5
+        if len(existing) >= need and not fetch_missing_from_kv:
             continue
         if not fetch_missing_from_kv:
-            missing += 1
+            if not existing:
+                missing += 1
             continue
         try:
             from gamma_squeeze.ingest.alpaca_backup_client import (
@@ -141,21 +184,29 @@ def sync_matrices_to_ssd(
 
             kv_dates = list_matrix_dates(sym)
             if not kv_dates:
-                missing += 1
+                if not existing:
+                    missing += 1
                 continue
             use = kv_dates[-1:] if latest_only else kv_dates[-5:]
             out_dir.mkdir(parents=True, exist_ok=True)
             for d in use:
+                path = out_dir / f"{d}.json"
+                if path.is_file():
+                    continue
                 matrix = fetch_options_matrix(sym, d)
-                with (out_dir / f"{d}.json").open("w") as f:
+                with path.open("w") as f:
                     json.dump(matrix, f)
                 kv_fetched += 1
+            if not list_local_dates(dest, sym):
+                missing += 1
         except Exception as exc:  # noqa: BLE001
-            missing += 1
+            if not existing:
+                missing += 1
             kv_errors.append(f"{sym}: {exc}")
     return {
         "source": str(src),
         "dest": str(dest),
+        "same_store": same_store,
         "copied_files": copied,
         "kv_fetched": kv_fetched,
         "symbols_missing": missing,
