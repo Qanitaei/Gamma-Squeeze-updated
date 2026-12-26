@@ -28,7 +28,10 @@ STAMPED = re.compile(
     r"^(?:"
     r"[A-Z.]{1,10}/forecast/\d{4}-\d{2}-\d{2}T\d{6}Z|"
     r"[A-Z.]{1,10}/pipeline/\d{8}T\d{6}Z|"
-    r"scans/phase14_pipeline/\d{8}T\d{6}Z(?:/findings)?"
+    r"scans/phase14_pipeline/\d{8}T\d{6}Z(?:/findings)?|"
+    # stamp mistakenly used as a ticker prefix
+    r"\d{4}-\d{2}-\d{2}T\d{6}Z/(?:forecast|latest|pipeline).*"
+    r"|extractions/\d{4}-\d{2}-\d{2}/\d{4}-\d{2}-\d{2}T\d{6}Z"
     r")$"
 )
 

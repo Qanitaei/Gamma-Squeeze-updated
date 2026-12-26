@@ -154,11 +154,17 @@ def main() -> int:
     }
     manifest_path = batch_dir / "manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2, default=str), encoding="utf-8")
-    # Also day-level index (append-friendly snapshot of this run)
+    # Day-level run manifests live under runs/ — never beside ticker JSONs
+    # (a sibling ``{stamp}.json`` was previously ingested as a fake ticker).
     day_dir = root / "by-extraction-date" / extracted_at[:10]
-    day_dir.mkdir(parents=True, exist_ok=True)
-    (day_dir / f"{stamp}.json").write_text(json.dumps(manifest, indent=2, default=str), encoding="utf-8")
+    runs_dir = day_dir / "runs"
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    (runs_dir / f"{stamp}.json").write_text(json.dumps(manifest, indent=2, default=str), encoding="utf-8")
     (day_dir / "latest.json").write_text(json.dumps(manifest, indent=2, default=str), encoding="utf-8")
+    # Remove legacy stamp-named sibling if present from older extractors
+    legacy_stamp = day_dir / f"{stamp}.json"
+    if legacy_stamp.is_file():
+        legacy_stamp.unlink()
 
     print(
         json.dumps(

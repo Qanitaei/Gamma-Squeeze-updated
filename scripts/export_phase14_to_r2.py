@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import ssl
 import sys
 import time
@@ -65,6 +66,49 @@ def _day_from_scan(payload: dict[str, Any]) -> str:
         except ValueError:
             pass
     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def r2_delete(account_id: str, token: str, bucket: str, key: str) -> None:
+    enc = "/".join(urllib.parse.quote(part, safe="") for part in key.split("/"))
+    url = (
+        f"https://api.cloudflare.com/client/v4/accounts/{account_id}"
+        f"/r2/buckets/{bucket}/objects/{enc}"
+    )
+    req = urllib.request.Request(
+        url,
+        method="DELETE",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    for attempt in range(4):
+        try:
+            with urllib.request.urlopen(req, timeout=60, context=_SSL_CTX) as resp:
+                resp.read()
+            return
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return
+            if exc.code in (401, 429, 500, 502, 503) and attempt < 3:
+                try:
+                    exc.read()
+                except Exception:  # noqa: BLE001
+                    pass
+                if exc.code == 401:
+                    try:
+                        account_id, token = cloudflare_credentials()
+                        url = (
+                            f"https://api.cloudflare.com/client/v4/accounts/{account_id}"
+                            f"/r2/buckets/{bucket}/objects/{enc}"
+                        )
+                        req = urllib.request.Request(
+                            url,
+                            method="DELETE",
+                            headers={"Authorization": f"Bearer {token}"},
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
+                time.sleep(1.5 * (attempt + 1))
+                continue
+            raise RuntimeError(f"R2 DELETE {key} -> {exc.code}: {exc.read()[:400]}") from exc
 
 
 def r2_put(
@@ -261,6 +305,14 @@ def main() -> int:
                 src = dated_file if dated_file.is_file() else latest
                 if src.is_file():
                     forecast_files[sym_dir.name.upper()] = src
+        ticker_re = re.compile(r"^[A-Z][A-Z0-9.]{0,9}$")
+        stamp_stem_re = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{6}Z$")
+        skip_names = {
+            "index.json",
+            "runs.json",
+            "manifest.json",
+            "latest.json",
+        }
         for cand in (
             froot / "by-extraction-date" / day,
             froot / "extractions" / day,
@@ -268,18 +320,31 @@ def main() -> int:
             if not cand.is_dir():
                 continue
             for path in sorted(cand.glob("*.json")):
-                if path.name in {"index.json", "runs.json", "manifest.json"} or path.name.startswith("._"):
+                if path.name in skip_names or path.name.startswith("._"):
+                    continue
+                stem = path.stem.upper()
+                # Skip extraction-run manifests accidentally named like stamps
+                if stamp_stem_re.match(path.stem) or not ticker_re.match(stem):
                     continue
                 # Day folders may be incomplete; only fill missing symbols.
-                forecast_files.setdefault(path.stem.upper(), path)
+                forecast_files.setdefault(stem, path)
         for sym, path in sorted(forecast_files.items()):
+            if stamp_stem_re.match(sym) or not ticker_re.match(sym):
+                continue
             try:
                 forecast = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, UnicodeDecodeError, json.JSONDecodeError):
                 continue
             if not isinstance(forecast, dict):
                 continue
+            # Require a real SqueezeForecast — never upload run manifests
+            if not forecast.get("symbol") or not (
+                forecast.get("schema_version") or forecast.get("horizons")
+            ):
+                continue
             sym = str(forecast.get("symbol") or sym).upper()
+            if stamp_stem_re.match(sym) or not ticker_re.match(sym):
+                continue
             _put_json(
                 account_id,
                 token,
@@ -326,6 +391,29 @@ def main() -> int:
                     "n": len(index_rows),
                     "symbols": index_rows,
                     "r2_bucket": args.bucket,
+                },
+                uploaded,
+            )
+            _put_json(
+                account_id,
+                token,
+                args.bucket,
+                "forecasts/index",
+                {
+                    "success": True,
+                    "service": "gamma-squeeze-forecasts",
+                    "namespace": "gamma-squeeze-data",
+                    "r2_bucket": args.bucket,
+                    "latest_extraction_date": day,
+                    "n_symbols": len(index_rows),
+                    "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "endpoints": [
+                        "/v1/{symbol}/forecast/latest",
+                        "/v1/{symbol}/forecast/{YYYY-MM-DD}",
+                        "/v1/extractions/{YYYY-MM-DD}",
+                        "/v1/extractions/{YYYY-MM-DD}/runs",
+                    ],
+                    "kv_key_example": "AAPL/forecast/2026-08-06",
                 },
                 uploaded,
             )
