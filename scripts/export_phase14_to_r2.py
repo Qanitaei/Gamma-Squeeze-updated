@@ -267,6 +267,26 @@ def main() -> int:
             "pipeline_date": day,
             "source": "phase14_pipeline",
         }
+        f = data.get("findings") or {}
+        if not isinstance(f, dict):
+            f = {}
+        summary = {
+            "success": True,
+            "symbol": sym,
+            "as_of": f.get("as_of"),
+            "squeeze_probability": f.get("squeeze_probability"),
+            "expected_magnitude": f.get("squeeze_magnitude"),
+            "expected_duration": f.get("squeeze_duration"),
+            "confidence_score": f.get("squeeze_confidence"),
+            "risk_rating": f.get("squeeze_risk"),
+            "regime": f.get("regime"),
+            "ppo_action": f.get("ppo_action"),
+            "portfolio_structure": f.get("portfolio_structure"),
+            "n_alerts": f.get("n_alerts"),
+            "source": "phase14_pipeline",
+            "scan_id": payload.get("scan_id"),
+            "pipeline_date": day,
+        }
         _put_json(
             account_id,
             token,
@@ -281,6 +301,14 @@ def main() -> int:
             args.bucket,
             f"{sym}/pipeline/latest",
             slim,
+            uploaded,
+        )
+        _put_json(
+            account_id,
+            token,
+            args.bucket,
+            f"{sym}/pipeline/summary",
+            summary,
             uploaded,
         )
         n_pipeline += 1
