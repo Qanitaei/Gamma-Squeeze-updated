@@ -1,0 +1,74 @@
+{
+  "date": "2026-12-31",
+  "scan_id": "20261231T000327Z",
+  "n_scanned": 100,
+  "n_pipeline_ok": 100,
+  "stage_fail_counts": {
+    "data_collection": 0,
+    "feature_engineering": 0,
+    "pattern_recognition": 0,
+    "regime_hmm": 0,
+    "xgboost_direction": 0,
+    "tft_forecasting": 0,
+    "dealer_hedging": 0,
+    "gamma_squeeze_engine": 0,
+    "ppo_agent": 0,
+    "portfolio_hedging": 0,
+    "dashboard": 0,
+    "trade_alerts": 0,
+    "explainability": 0,
+    "performance_metrics": 0
+  },
+  "top_squeeze": [
+    {
+      "symbol": "NFLX",
+      "p": 0.5424
+    },
+    {
+      "symbol": "ROST",
+      "p": 0.5397
+    },
+    {
+      "symbol": "BKNG",
+      "p": 0.527
+    },
+    {
+      "symbol": "GOOG",
+      "p": 0.5188
+    },
+    {
+      "symbol": "MRVL",
+      "p": 0.5187
+    }
+  ],
+  "forecast_kv": {
+    "n_symbols": 97,
+    "n_keys": 294,
+    "exit": 2
+  },
+  "pipeline_kv_uploaded": 309,
+  "r2": {
+    "bucket": "gammasqueeze",
+    "uploaded": 600,
+    "n_pipeline_symbols": 100,
+    "n_forecast_symbols": 97
+  },
+  "stamped_keys_deleted": 0,
+  "worker_url": "https://gamma-squeeze-data-icy-shadow-db40.2s6m8rz8fc.workers.dev/",
+  "kv_key_format": {
+    "forecast": "{TICKER}/forecast/{YYYY-MM-DD}",
+    "pipeline": "{TICKER}/pipeline/{YYYY-MM-DD}"
+  },
+  "verified_endpoints": [
+    "/v1/scans/phase14/latest",
+    "/v1/scans/phase14/2026-12-31",
+    "/v1/NFLX/forecast/2026-12-31",
+    "/v1/NFLX/pipeline/2026-12-31",
+    "/v1/AAPL/forecast/2026-12-31",
+    "/v1/AAPL/pipeline/2026-12-31"
+  ],
+  "timestamped_keys_rejected": [
+    "/v1/NFLX/forecast/2026-12-31T061106Z",
+    "/v1/NFLX/pipeline/2026-12-31T153655Z"
+  ]
+}
