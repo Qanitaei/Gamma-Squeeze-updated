@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import ssl
+import sys
 import uuid
 import urllib.error
 import urllib.request
@@ -26,6 +27,8 @@ WORKER_URL = os.getenv(
     f"https://{SCRIPT_NAME}.2s6m8rz8fc.workers.dev",
 )
 BINDING = "KV"
+R2_BINDING = "GAMMASQUEEZE"
+R2_BUCKET = os.getenv("GAMMA_SQUEEZE_R2_BUCKET", "gammasqueeze")
 _SSL_CTX = ssl.create_default_context(cafile=certifi.where())
 CRED_CANDIDATES = [
     Path("/Users/ruslantkach/Desktop/economic-calendar/.cloudflare-credentials.json"),
@@ -53,15 +56,33 @@ def _load_env() -> None:
 
 def _credentials() -> tuple[str, str]:
     _load_env()
+    sys.path.insert(0, str(ROOT / "src"))
+    try:
+        from gamma_squeeze.cloudflare_kv import cloudflare_credentials
+
+        return cloudflare_credentials()
+    except SystemExit:
+        pass
     for path in CRED_CANDIDATES:
         if path.is_file():
             data = json.loads(path.read_text(encoding="utf-8"))
-            account = str(data.get("account_id") or "").strip()
+            account = str(data.get("account_id") or "").strip().lower()
             token = str(data.get("api_token") or "").strip()
             if account and token:
                 return account, token
-    account = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
-    token = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
+    account = os.getenv("CLOUDFLARE_ACCOUNT_ID1", "").strip().lower() or os.getenv(
+        "CLOUDFLARE_ACCOUNT_ID", ""
+    ).strip().lower()
+    token = os.getenv("CLOUDFLARE_API_TOKEN1", "").strip() or os.getenv(
+        "CLOUDFLARE_API_TOKEN", ""
+    ).strip()
+    # Strip YAML list corruption: "\t- cfat_..."
+    import re
+
+    token = re.sub(r"^[\s\-]+", "", token.replace("\\t", "\t").strip())
+    m = re.search(r"(cfat_[A-Za-z0-9_\-]+)", token)
+    if m:
+        token = m.group(1)
     if not account or not token:
         raise SystemExit("Missing CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN")
     return account, token
@@ -129,7 +150,9 @@ def ensure_namespace(account_id: str, token: str) -> str:
 def _bundle_worker() -> str:
     index_src = (WORKER_DIR / "src" / "index.js").read_text(encoding="utf-8")
     openapi = json.loads((WORKER_DIR / "openapi.json").read_text(encoding="utf-8"))
-    openapi["servers"] = [{"url": WORKER_URL, "description": "Production Workers KV"}]
+    openapi["servers"] = [
+        {"url": WORKER_URL, "description": f"Production R2 bucket {R2_BUCKET}"}
+    ]
     openapi["info"]["contact"] = {"name": SCRIPT_NAME, "url": WORKER_URL}
     # Inline OpenAPI (Workers modules can't always import JSON without bundler)
     return index_src.replace(
@@ -145,14 +168,20 @@ def deploy(namespace_id: str, account_id: str, token: str) -> None:
         "compatibility_date": "2024-06-01",
         "bindings": [
             {
+                "type": "r2_bucket",
+                "name": R2_BINDING,
+                "bucket_name": R2_BUCKET,
+            },
+            {
                 "type": "kv_namespace",
                 "name": BINDING,
                 "namespace_id": namespace_id,
-            }
+            },
         ],
         "vars": {
             "WORKER_URL": WORKER_URL,
             "NAMESPACE_NAME": NAMESPACE_NAME,
+            "R2_BUCKET_NAME": R2_BUCKET,
         },
     }
     boundary = f"----FormBoundary{uuid.uuid4().hex}"
@@ -192,6 +221,7 @@ def deploy(namespace_id: str, account_id: str, token: str) -> None:
         raise RuntimeError(result)
     etag = (result.get("result") or {}).get("etag", "?")
     print(f"Deployed worker {SCRIPT_NAME} etag={etag}")
+    print(f"Bound {R2_BINDING} -> R2:{R2_BUCKET}")
     print(f"Bound {BINDING} -> {NAMESPACE_NAME} ({namespace_id})")
     print(f"Worker URL: {WORKER_URL}")
 
@@ -236,6 +266,8 @@ def main() -> int:
                 "namespace": NAMESPACE_NAME,
                 "namespace_id": ns_id,
                 "binding": BINDING,
+                "r2_binding": R2_BINDING,
+                "r2_bucket": R2_BUCKET,
                 "worker": SCRIPT_NAME,
                 "worker_url": WORKER_URL,
             },
